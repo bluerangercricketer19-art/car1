@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0">
+    <title>Liberty Frontier: Pro Sim</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Inter:wght@900&display=swap');
+        * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+        body { background: #000; overflow: hidden; touch-action: none; font-family: 'Inter', sans-serif; }
+        
+        /* Cinematic HUD */
+        #ui { position: absolute; inset: 0; pointer-events: none; display: none; }
+        .map-mini { position: absolute; bottom: 20px; left: 20px; width: 120px; height: 120px; border: 4px solid #fff; border-radius: 50%; background: rgba(0,0,0,0.5); }
+        .dash { position: absolute; bottom: 30px; right: 40px; text-align: right; color: #fff; }
+        .kmh { font-size: 4rem; line-height: 0.8; font-family: 'Black Ops One'; text-shadow: 4px 4px 0px #f00; }
+        .gear-indicator { font-size: 1.2rem; color: #fbff00; letter-spacing: 2px; }
+
+        /* Pedal System */
+        #pedals { position: absolute; bottom: 40px; right: 200px; width: 300px; display: none; justify-content: flex-end; gap: 20px; pointer-events: auto; }
+        .pedal { width: 80px; height: 140px; border-radius: 10px; border: 3px solid #fff; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 900; background: rgba(255,255,255,0.1); backdrop-filter: blur(5px); }
+        .pedal.active { background: #fff; color: #000; transform: scale(0.95); }
+
+        #steer-ctrl { position: absolute; bottom: 40px; left: 160px; display: none; gap: 40px; pointer-events: auto; }
+        .s-btn { width: 100px; height: 100px; border: 3px solid #fff; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 2rem; }
+
+        #intro { position: absolute; inset: 0; background: radial-gradient(circle at center, #222, #000); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 100; color: #fff; text-align: center; }
+        .start-trigger { margin-top: 30px; padding: 20px 80px; background: #f00; color: #fff; border: none; font-family: 'Black Ops One'; font-size: 1.5rem; cursor: pointer; clip-path: polygon(10% 0, 100% 0, 90% 100%, 0% 100%); }
+    </style>
+</head>
+<body>
+
+    <div id="intro">
+        <h1 style="font-family: 'Black Ops One'; font-size: 4rem; letter-spacing: -2px;">LIBERTY<br>FRONTIER</h1>
+        <p style="text-transform: uppercase; opacity: 0.6; letter-spacing: 4px;">Triple-A Mobile Simulator</p>
+        <button class="start-trigger" onclick="bootEngine()">INITIALIZE</button>
+    </div>
+
+    <div id="ui">
+        <div class="map-mini"></div>
+        <div class="dash">
+            <div class="gear-indicator">REAR-WHEEL DRIVE | T/C OFF</div>
+            <div class="kmh"><span id="speedo">000</span></div>
+            <div style="font-size: 0.8rem; opacity: 0.8;">VELOCITY KM/H</div>
+        </div>
+    </div>
+
+    <div id="steer-ctrl">
+        <div class="s-btn" id="l-arrow">◀</div>
+        <div class="s-btn" id="r-arrow">▶</div>
+    </div>
+
+    <div id="pedals">
+        <div class="pedal" id="v-brake">BRAKE</div>
+        <div class="pedal" id="v-gas" style="height: 180px; margin-top: -40px; background: rgba(255,0,0,0.2);">GAS</div>
+    </div>
+
+    <script>
+        let scene, camera, renderer, playerCar, wheels = [];
+        let velocity = 0, angle = 0, isJumping = false;
+        let input = { gas: 0, brake: 0, left: 0, right: 0 };
+
+        function bootEngine() {
+            document.getElementById('intro').style.display = 'none';
+            document.getElementById('ui').style.display = 'block';
+            document.getElementById('pedals').style.display = 'flex';
+            document.getElementById('steer-ctrl').style.display = 'flex';
+
+            // Renderer Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x445566);
+            scene.fog = new THREE.FogExp2(0x445566, 0.005);
+
+            camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 2000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            // World Lighting
+            const hemi = new THREE.HemisphereLight(0xffffff, 0x000000, 0.8);
+            scene.add(hemi);
+            const sun = new THREE.DirectionalLight(0xffffff, 1);
+            sun.position.set(100, 200, 100);
+            sun.castShadow = true;
+            sun.shadow.camera.left = -100; sun.shadow.camera.right = 100;
+            sun.shadow.camera.top = 100; sun.shadow.camera.bottom = -100;
+            scene.add(sun);
+
+            // Ground & Road
+            const floor = new THREE.Mesh(
+                new THREE.PlaneGeometry(2000, 2000),
+                new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9 })
+            );
+            floor.rotation.x = -Math.PI/2;
+            floor.receiveShadow = true;
+            scene.add(floor);
+
+            // Procedural City Block
+            for(let i=0; i<80; i++) {
+                const h = 30 + Math.random() * 100;
+                const b = new THREE.Mesh(
+                    new THREE.BoxGeometry(20, h, 20),
+                    new THREE.MeshStandardMaterial({ color: 0x222222, metalness: 0.5 })
+                );
+                b.position.set((Math.random()-0.5)*400, h/2, (Math.random()-0.5)*1500);
+                b.castShadow = true; b.receiveShadow = true;
+                scene.add(b);
+            }
+
+            // High-End Vehicle Model
+            playerCar = new THREE.Group();
+            const body = new THREE.Mesh(
+                new THREE.BoxGeometry(2.5, 0.7, 5),
+                new THREE.MeshPhysicalMaterial({ color: 0x000000, metalness: 1, roughness: 0.1, clearcoat: 1 })
+            );
+            body.position.y = 0.8;
+            body.castShadow = true;
+            playerCar.add(body);
+
+            const spoiler = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 0.8), body.material);
+            spoiler.position.set(0, 1.3, 2.2);
+            playerCar.add(spoiler);
+
+            const wheelGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.5, 24);
+            const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111 });
+            const offsets = [[1.2, 0.5, 1.6], [-1.2, 0.5, 1.6], [1.2, 0.5, -1.6], [-1.2, 0.5, -1.6]];
+            offsets.forEach(pos => {
+                const w = new THREE.Mesh(wheelGeo, wheelMat);
+                w.rotation.z = Math.PI/2;
+                w.position.set(...pos);
+                wheels.push(w);
+                playerCar.add(w);
+            });
+
+            scene.add(playerCar);
+            setupInput();
+            loop();
+        }
+
+        function setupInput() {
+            const tap = (id, prop, val) => {
+                const el = document.getElementById(id);
+                el.ontouchstart = (e) => { e.preventDefault(); input[prop] = val; el.classList.add('active'); };
+                el.ontouchend = () => { input[prop] = 0; el.classList.remove('active'); };
+            };
+            tap('v-gas', 'gas', 1);
+            tap('v-brake', 'brake', 1);
+            tap('l-arrow', 'left', 1);
+            tap('r-arrow', 'right', 1);
+        }
+
+        function loop() {
+            requestAnimationFrame(loop);
+
+            // Advanced Physics Engine
+            if(input.gas) velocity += 0.8;
+            if(input.brake) velocity -= 2.0;
+            velocity *= 0.985; // Drag
+            if(Math.abs(velocity) < 0.1) velocity = 0;
+
+            const turnSpeed = (velocity / 50) * 0.05;
+            if(input.left) angle += turnSpeed;
+            if(input.right) angle -= turnSpeed;
+
+            playerCar.rotation.y = angle;
+            playerCar.position.x += Math.sin(angle) * (velocity/10);
+            playerCar.position.z += Math.cos(angle) * (velocity/10);
+
+            // Wheel Animation & Steering Tilt
+            wheels.forEach((
